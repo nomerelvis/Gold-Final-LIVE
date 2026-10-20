@@ -41,6 +41,11 @@ STOP_SD = 3.0
 RISK_REWARD = 2.0
 STATE_FILE = Path("signal_state.json")
 
+# --- XAUUSD (gold spot) levels ---
+SHOW_XAUUSD = True             # also print entry/stop/target in gold-per-ounce terms
+XAU_PRICE_OVERRIDE = None      # type your broker's current XAUUSD price here (e.g. 4124.20) to use it instead of Yahoo's
+XAU_TICKERS = ("XAUUSD=X", "GC=F")   # Yahoo spot gold first, then gold futures as a fallback (futures can differ a little)
+
 ALERT_EMAIL = "elviskanyugi1@gmail.com"
 SMTP_USER = os.getenv("SMTP_USER", ALERT_EMAIL)
 SMTP_PASS = os.getenv("SMTP_APP_PASSWORD")   # never hard-code this
@@ -132,6 +137,20 @@ def stop_fraction(closes):
     return max(STOP_SD * var ** 0.5, 0.003) if var else 0.01
 
 
+def fetch_xau_price():
+    """Latest gold price per ounce: your override if set, else Yahoo. Returns (price, source) or (None, reason)."""
+    if XAU_PRICE_OVERRIDE:
+        return float(XAU_PRICE_OVERRIDE), "your override"
+    for ticker in XAU_TICKERS:
+        try:
+            h = yf.Ticker(ticker).history(period="5d")["Close"].dropna()
+            if not h.empty:
+                return float(h.iloc[-1]), ticker
+        except Exception:
+            continue
+    return None, "Yahoo gold price unavailable"
+
+
 def load_state():
     if STATE_FILE.exists():
         return json.loads(STATE_FILE.read_text())
@@ -185,7 +204,16 @@ def main():
         if direction != 0:
             stop = spot * (1 - direction * stop_pct)
             target = spot * (1 + direction * RISK_REWARD * stop_pct)
-            msg += f"\nEntry ~{spot:.2f}  Stop {stop:.2f}  Target {target:.2f}  (1:{RISK_REWARD:g})"
+            msg += f"\nGLD:    Entry ~{spot:.2f}  Stop {stop:.2f}  Target {target:.2f}  (1:{RISK_REWARD:g}, stop {stop_pct * 100:.2f}% away)"
+            if SHOW_XAUUSD:
+                xau, src = fetch_xau_price()
+                if xau:
+                    x_stop = xau * (1 - direction * stop_pct)
+                    x_target = xau * (1 + direction * RISK_REWARD * stop_pct)
+                    msg += (f"\nXAUUSD: Entry ~{xau:.2f}  Stop {x_stop:.2f}  Target {x_target:.2f}  "
+                            f"(same % distances; price from {src}, re-check against your broker's live price)")
+                else:
+                    msg += f"\nXAUUSD: not shown ({src}). Set XAU_PRICE_OVERRIDE to your broker's price."
         print(msg)
 
         prev_days = sorted(d for d in state["signals"] if d < day)
